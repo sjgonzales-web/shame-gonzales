@@ -7,7 +7,7 @@ import io
 app = Flask(__name__)
 DATABASE = 'students.db'
 
-# Initialize database
+# ---------- DATABASE ----------
 def init_db():
     conn = sqlite3.connect(DATABASE)
     cursor = conn.cursor()
@@ -24,38 +24,29 @@ def init_db():
     conn.commit()
     conn.close()
 
-# Helper function to get db connection
 def get_db():
     conn = sqlite3.connect(DATABASE)
     conn.row_factory = sqlite3.Row
     return conn
 
-# 1. Add Student (POST)
+# ---------- API ROUTES ----------
 @app.route('/student', methods=['POST'])
 def add_student():
     data = request.get_json()
-    
     if not all(k in data for k in ('name', 'grade', 'section', 'contact')):
         return jsonify({'error': 'Missing required fields'}), 400
-    
-    date_registered = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute('''
         INSERT INTO students (name, grade, section, contact, date_registered)
         VALUES (?, ?, ?, ?, ?)
-    ''', (data['name'], data['grade'], data['section'], data['contact'], date_registered))
+    ''', (data['name'], data['grade'], data['section'], data['contact'], datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
     conn.commit()
     student_id = cursor.lastrowid
     conn.close()
-    
-    return jsonify({
-        'message': 'Student added successfully',
-        'id': student_id
-    }), 201
+    return jsonify({'message': 'Student added', 'id': student_id}), 201
 
-# 2. View All Students (GET)
 @app.route('/students', methods=['GET'])
 def get_all_students():
     conn = get_db()
@@ -63,10 +54,8 @@ def get_all_students():
     cursor.execute('SELECT * FROM students ORDER BY id DESC')
     students = [dict(row) for row in cursor.fetchall()]
     conn.close()
-    
     return jsonify(students)
 
-# 3. View Single Student (GET)
 @app.route('/student/<int:id>', methods=['GET'])
 def get_student(id):
     conn = get_db()
@@ -74,502 +63,238 @@ def get_student(id):
     cursor.execute('SELECT * FROM students WHERE id = ?', (id,))
     student = cursor.fetchone()
     conn.close()
-    
     if student:
         return jsonify(dict(student))
-    return jsonify({'error': 'Student not found'}), 404
+    return jsonify({'error': 'Not found'}), 404
 
-# 4. Update Student (PUT)
 @app.route('/student/<int:id>', methods=['PUT'])
 def update_student(id):
     data = request.get_json()
-    
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute('SELECT * FROM students WHERE id = ?', (id,))
-    student = cursor.fetchone()
-    
-    if not student:
+    s = cursor.fetchone()
+    if not s:
         conn.close()
-        return jsonify({'error': 'Student not found'}), 404
-    
-    name = data.get('name', student['name'])
-    grade = data.get('grade', student['grade'])
-    section = data.get('section', student['section'])
-    contact = data.get('contact', student['contact'])
-    
+        return jsonify({'error': 'Not found'}), 404
     cursor.execute('''
-        UPDATE students 
-        SET name = ?, grade = ?, section = ?, contact = ?
-        WHERE id = ?
-    ''', (name, grade, section, contact, id))
+        UPDATE students
+        SET name=?, grade=?, section=?, contact=?
+        WHERE id=?
+    ''', (data.get('name', s['name']), data.get('grade', s['grade']),
+          data.get('section', s['section']), data.get('contact', s['contact']), id))
     conn.commit()
     conn.close()
-    
-    return jsonify({'message': 'Student updated successfully'})
+    return jsonify({'message': 'Updated'})
 
-# 5. Delete Student (DELETE)
 @app.route('/student/<int:id>', methods=['DELETE'])
 def delete_student(id):
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute('DELETE FROM students WHERE id = ?', (id,))
+    cursor.execute('DELETE FROM students WHERE id=?', (id,))
     conn.commit()
-    rows_affected = cursor.rowcount
+    rows = cursor.rowcount
     conn.close()
-    
-    if rows_affected > 0:
-        return jsonify({'message': 'Student deleted successfully'})
-    return jsonify({'error': 'Student not found'}), 404
+    if rows:
+        return jsonify({'message': 'Deleted'})
+    return jsonify({'error': 'Not found'}), 404
 
-# 6. Search Student (GET)
-@app.route('/students/search', methods=['GET'])
-def search_students():
-    name = request.args.get('name', '')
-    
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute('''
-        SELECT * FROM students 
-        WHERE LOWER(name) LIKE LOWER(?)
-        ORDER BY name
-    ''', (f'%{name}%',))
-    students = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    
-    return jsonify(students)
-
-# 7. Count Students (GET)
-@app.route('/students/count', methods=['GET'])
+@app.route('/students/count')
 def count_students():
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute('SELECT COUNT(*) as count FROM students')
     count = cursor.fetchone()['count']
     conn.close()
-    
     return jsonify({'count': count})
 
-# 8. Export Students (GET)
-@app.route('/students/export', methods=['GET'])
+@app.route('/students/export')
 def export_students():
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute('SELECT * FROM students')
     students = [dict(row) for row in cursor.fetchall()]
     conn.close()
-    
-    # Create JSON file in memory
-    json_data = json.dumps(students, indent=2)
-    buffer = io.BytesIO(json_data.encode('utf-8'))
-    buffer.seek(0)
-    
-    return send_file(
-        buffer,
-        mimetype='application/json',
-        as_attachment=True,
-        download_name=f'students_export_{datetime.now().strftime("%Y%m%d_%H%M%S")}.json'
-    )
+    data = json.dumps(students, indent=2)
+    buf = io.BytesIO(data.encode('utf-8'))
+    buf.seek(0)
+    return send_file(buf, mimetype='application/json',
+                     as_attachment=True,
+                     download_name=f'students_{datetime.now().strftime("%Y%m%d_%H%M%S")}.json')
 
-# 9. Import Students (POST)
-@app.route('/students/import', methods=['POST'])
-def import_students():
-    data = request.get_json()
-    
-    if not isinstance(data, list):
-        return jsonify({'error': 'Expected a JSON array'}), 400
-    
-    conn = get_db()
-    cursor = conn.cursor()
-    imported = 0
-    
-    for student in data:
-        if all(k in student for k in ('name', 'grade', 'section', 'contact')):
-            date_registered = student.get('date_registered', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
-            cursor.execute('''
-                INSERT INTO students (name, grade, section, contact, date_registered)
-                VALUES (?, ?, ?, ?, ?)
-            ''', (student['name'], student['grade'], student['section'], student['contact'], date_registered))
-            imported += 1
-    
-    conn.commit()
-    conn.close()
-    
-    return jsonify({
-        'message': 'Students imported successfully',
-        'imported': imported
-    })
-
-# Frontend HTML
+# ---------- FRONTEND ----------
 @app.route('/')
 def index():
     return render_template_string(HTML_TEMPLATE)
 
-HTML_TEMPLATE = '''
+# ---------- TAILWIND UI ----------
+HTML_TEMPLATE = """
 <!DOCTYPE html>
-<html lang="en">
+<html lang='en'>
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Student Manager</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
-    <style>
-        body { padding-top: 20px; background: #f8f9fa; }
-        .card { box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin-bottom: 20px; }
-        .btn-action { margin: 2px; }
-        .student-count { font-size: 1.2rem; font-weight: bold; color: #0d6efd; }
-        @media (max-width: 768px) {
-            .table-responsive { font-size: 0.9rem; }
-        }
-    </style>
+<meta charset='UTF-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1.0'>
+<title>Student Dashboard</title>
+<script src='https://cdn.tailwindcss.com'></script>
+<script src='https://unpkg.com/feather-icons'></script>
+<style>
+  body { background: #f1f5f9; font-family: Inter, sans-serif; }
+  .fade { transition: all 0.3s ease; }
+</style>
 </head>
-<body>
-    <div class="container">
-        <div class="row mb-4">
-            <div class="col">
-                <h1 class="text-center"><i class="bi bi-mortarboard-fill"></i> Student Manager</h1>
-            </div>
-        </div>
+<body class='min-h-screen flex'>
 
-        <!-- Stats Card -->
-        <div class="row mb-3">
-            <div class="col-md-12">
-                <div class="card">
-                    <div class="card-body text-center">
-                        <span class="student-count">Total Students: <span id="studentCount">0</span></span>
-                    </div>
-                </div>
-            </div>
-        </div>
+<!-- Sidebar -->
+<aside class='w-64 bg-slate-900 text-white flex flex-col p-5'>
+  <h1 class='text-2xl font-bold mb-8 flex items-center space-x-2'>
+    <i data-feather='layers'></i><span>Student DB</span>
+  </h1>
+  <nav class='space-y-3'>
+    <a href='#' class='block text-slate-300 hover:text-white'>Dashboard</a>
+    <a href='#' class='block text-slate-300 hover:text-white'>Add Student</a>
+    <a href='#' class='block text-slate-300 hover:text-white'>Export Data</a>
+  </nav>
+  <div class='mt-auto text-sm text-slate-500 pt-5 border-t border-slate-700'>
+    &copy; 2025 StudentSys
+  </div>
+</aside>
 
-        <!-- Add Student Form -->
-        <div class="row">
-            <div class="col-md-4">
-                <div class="card">
-                    <div class="card-header bg-primary text-white">
-                        <h5 class="mb-0"><i class="bi bi-person-plus"></i> Add Student</h5>
-                    </div>
-                    <div class="card-body">
-                        <form id="addStudentForm">
-                            <div class="mb-3">
-                                <label class="form-label">Name</label>
-                                <input type="text" class="form-control" id="name" required>
-                            </div>
-                            <div class="mb-3">
-                                <label class="form-label">Year</label>
-                                <input type="number" class="form-control" id="grade" min="1" max="12" required>
-                            </div>
-                            <div class="mb-3">
-                                <label class="form-label">Section</label>
-                                <input type="text" class="form-control" id="section" required>
-                            </div>
-                            <div class="mb-3">
-                                <label class="form-label">Contact</label>
-                                <input type="text" class="form-control" id="contact" required>
-                            </div>
-                            <button type="submit" class="btn btn-primary w-100">
-                                <i class="bi bi-plus-circle"></i> Add Student
-                            </button>
-                        </form>
-                    </div>
-                </div>
-            </div>
+<!-- Main -->
+<main class='flex-1 p-6'>
 
-            <!-- Students List -->
-            <div class="col-md-8">
-                <div class="card">
-                    <div class="card-header bg-success text-white">
-                        <h5 class="mb-0"><i class="bi bi-list-ul"></i> Students List</h5>
-                    </div>
-                    <div class="card-body">
-                        <!-- Search Bar -->
-                        <div class="row mb-3">
-                            <div class="col-md-6">
-                                <input type="text" class="form-control" id="searchInput" placeholder="Search by name...">
-                            </div>
-                            <div class="col-md-6 text-end">
-                                <button class="btn btn-info btn-sm" onclick="exportStudents()">
-                                    <i class="bi bi-download"></i> Export
-                                </button>
-                                
-                            </div>
-                        </div>
+  <div class='flex justify-between items-center mb-6'>
+    <h2 class='text-3xl font-bold text-slate-800'>Student Records</h2>
+    <button onclick='exportStudents()' class='px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded shadow'>
+      <i data-feather='download'></i> Export
+    </button>
+  </div>
 
-                        <!-- Table -->
-                        <div class="table-responsive">
-                            <table class="table table-striped table-hover">
-                                <thead class="table-dark">
-                                    <tr>
-                                        <th>ID</th>
-                                        <th>Name</th>
-                                        <th>Year</th>
-                                        <th>Section</th>
-                                        <th>Contact</th>
-                                        <th>Registered</th>
-                                        <th>Actions</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="studentsTable">
-                                    <tr>
-                                        <td colspan="7" class="text-center">Loading...</td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
+  <!-- Search + Add -->
+  <div class='flex justify-between items-center mb-4'>
+    <input id='searchInput' type='text' placeholder='Search student...' class='px-4 py-2 border rounded w-1/3 focus:outline-none focus:ring focus:ring-indigo-300'>
+    <button onclick='openAddModal()' class='px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded shadow flex items-center space-x-2'>
+      <i data-feather='plus'></i><span>Add Student</span>
+    </button>
+  </div>
 
-    <!-- Edit Modal -->
-    <div class="modal fade" id="editModal" tabindex="-1">
-        <div class="modal-dialog">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title">Edit Student</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body">
-                    <form id="editStudentForm">
-                        <input type="hidden" id="editId">
-                        <div class="mb-3">
-                            <label class="form-label">Name</label>
-                            <input type="text" class="form-control" id="editName" required>
-                        </div>
-                        <div class="mb-3">
-                            <label class="form-label">Year</label>
-                            <input type="number" class="form-control" id="editGrade" min="1" max="12" required>
-                        </div>
-                        <div class="mb-3">
-                            <label class="form-label">Section</label>
-                            <input type="text" class="form-control" id="editSection" required>
-                        </div>
-                        <div class="mb-3">
-                            <label class="form-label">Contact</label>
-                            <input type="text" class="form-control" id="editContact" required>
-                        </div>
-                    </form>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="button" class="btn btn-primary" onclick="updateStudent()">Save Changes</button>
-                </div>
-            </div>
-        </div>
-    </div>
+  <!-- Count -->
+  <div class='mb-4'>
+    <span class='text-slate-700 font-semibold'>Total Students: </span>
+    <span id='studentCount' class='text-indigo-600 font-bold'>0</span>
+  </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <script>
-        let editModal;
+  <!-- Grid of Students -->
+  <div id='studentGrid' class='grid md:grid-cols-3 sm:grid-cols-2 gap-4'></div>
 
-        // Initialize
-        document.addEventListener('DOMContentLoaded', function() {
-            editModal = new bootstrap.Modal(document.getElementById('editModal'));
-            loadStudents();
-            updateCount();
+</main>
 
-            // Add student form submit
-            document.getElementById('addStudentForm').addEventListener('submit', async (e) => {
-                e.preventDefault();
-                await addStudent();
-            });
+<!-- Add/Edit Modal -->
+<div id='modal' class='fixed inset-0 bg-black bg-opacity-50 hidden fade justify-center items-center'>
+  <div class='bg-white rounded-lg w-96 p-6 shadow-xl'>
+    <h3 id='modalTitle' class='text-xl font-semibold mb-4 text-slate-800'>Add Student</h3>
+    <form id='studentForm' class='space-y-3'>
+      <input type='hidden' id='editId'>
+      <input id='name' type='text' placeholder='Name' class='w-full border px-3 py-2 rounded' required>
+      <input id='grade' type='number' placeholder='Year' class='w-full border px-3 py-2 rounded' required>
+      <input id='section' type='text' placeholder='Section' class='w-full border px-3 py-2 rounded' required>
+      <input id='contact' type='text' placeholder='Contact' class='w-full border px-3 py-2 rounded' required>
+      <div class='flex justify-end space-x-2 pt-3'>
+        <button type='button' onclick='closeModal()' class='px-4 py-2 border rounded text-slate-600'>Cancel</button>
+        <button type='submit' class='px-4 py-2 bg-indigo-600 text-white rounded'>Save</button>
+      </div>
+    </form>
+  </div>
+</div>
 
-            // Search functionality
-            document.getElementById('searchInput').addEventListener('input', (e) => {
-                if (e.target.value) {
-                    searchStudents(e.target.value);
-                } else {
-                    loadStudents();
-                }
-            });
-        });
+<script>
+let editing = false;
+document.addEventListener('DOMContentLoaded', () => {
+  feather.replace();
+  loadStudents();
+  updateCount();
+  document.getElementById('studentForm').addEventListener('submit', saveStudent);
+  document.getElementById('searchInput').addEventListener('input', e => searchStudents(e.target.value));
+});
 
-        // Load all students
-        async function loadStudents() {
-            try {
-                const response = await fetch('/students');
-                const students = await response.json();
-                displayStudents(students);
-                updateCount();
-            } catch (error) {
-                console.error('Error:', error);
-                showAlert('Error loading students', 'danger');
-            }
-        }
-
-        // Display students in table
-        function displayStudents(students) {
-            const tbody = document.getElementById('studentsTable');
-            if (students.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="7" class="text-center">No students found</td></tr>';
-                return;
-            }
-
-            tbody.innerHTML = students.map(s => `
-                <tr>
-                    <td>${s.id}</td>
-                    <td>${s.name}</td>
-                    <td>${s.grade}</td>
-                    <td>${s.section}</td>
-                    <td>${s.contact}</td>
-                    <td>${new Date(s.date_registered).toLocaleDateString()}</td>
-                    <td>
-                        <button class="btn btn-sm btn-warning btn-action" onclick="openEditModal(${s.id})">
-                            <i class="bi bi-pencil"></i>
-                        </button>
-                        <button class="btn btn-sm btn-danger btn-action" onclick="deleteStudent(${s.id})">
-                            <i class="bi bi-trash"></i>
-                        </button>
-                    </td>
-                </tr>
-            `).join('');
-        }
-
-        // Add student
-        async function addStudent() {
-            const data = {
-                name: document.getElementById('name').value,
-                grade: parseInt(document.getElementById('grade').value),
-                section: document.getElementById('section').value,
-                contact: document.getElementById('contact').value
-            };
-
-            try {
-                const response = await fetch('/student', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(data)
-                });
-
-                if (response.ok) {
-                    showAlert('Student added successfully!', 'success');
-                    document.getElementById('addStudentForm').reset();
-                    loadStudents();
-                } else {
-                    showAlert('Error adding student', 'danger');
-                }
-            } catch (error) {
-                console.error('Error:', error);
-                showAlert('Error adding student', 'danger');
-            }
-        }
-
-        // Open edit modal
-        async function openEditModal(id) {
-            try {
-                const response = await fetch(`/student/${id}`);
-                const student = await response.json();
-
-                document.getElementById('editId').value = student.id;
-                document.getElementById('editName').value = student.name;
-                document.getElementById('editGrade').value = student.grade;
-                document.getElementById('editSection').value = student.section;
-                document.getElementById('editContact').value = student.contact;
-
-                editModal.show();
-            } catch (error) {
-                console.error('Error:', error);
-                showAlert('Error loading student data', 'danger');
-            }
-        }
-
-        // Update student
-        async function updateStudent() {
-            const id = document.getElementById('editId').value;
-            const data = {
-                name: document.getElementById('editName').value,
-                grade: parseInt(document.getElementById('editGrade').value),
-                section: document.getElementById('editSection').value,
-                contact: document.getElementById('editContact').value
-            };
-
-            try {
-                const response = await fetch(`/student/${id}`, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(data)
-                });
-
-                if (response.ok) {
-                    showAlert('Student updated successfully!', 'success');
-                    editModal.hide();
-                    loadStudents();
-                } else {
-                    showAlert('Error updating student', 'danger');
-                }
-            } catch (error) {
-                console.error('Error:', error);
-                showAlert('Error updating student', 'danger');
-            }
-        }
-
-        // Delete student
-        async function deleteStudent(id) {
-            if (!confirm('Are you sure you want to delete this student?')) return;
-
-            try {
-                const response = await fetch(`/student/${id}`, { method: 'DELETE' });
-                
-                if (response.ok) {
-                    showAlert('Student deleted successfully!', 'success');
-                    loadStudents();
-                } else {
-                    showAlert('Error deleting student', 'danger');
-                }
-            } catch (error) {
-                console.error('Error:', error);
-                showAlert('Error deleting student', 'danger');
-            }
-        }
-
-        // Search students
-        async function searchStudents(name) {
-            try {
-                const response = await fetch(`/students/search?name=${encodeURIComponent(name)}`);
-                const students = await response.json();
-                displayStudents(students);
-            } catch (error) {
-                console.error('Error:', error);
-                showAlert('Error searching students', 'danger');
-            }
-        }
-
-        // Update count
-        async function updateCount() {
-            try {
-                const response = await fetch('/students/count');
-                const data = await response.json();
-                document.getElementById('studentCount').textContent = data.count;
-            } catch (error) {
-                console.error('Error:', error);
-            }
-        }
-
-        // Export students
-        function exportStudents() {
-            window.location.href = '/students/export';
-            showAlert('Students exported successfully!', 'success');
-        }
-
-        
-        // Show alert
-        function showAlert(message, type) {
-            const alertDiv = document.createElement('div');
-            alertDiv.className = `alert alert-${type} alert-dismissible fade show position-fixed top-0 start-50 translate-middle-x mt-3`;
-            alertDiv.style.zIndex = '9999';
-            alertDiv.innerHTML = `
-                ${message}
-                <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-            `;
-            document.body.appendChild(alertDiv);
-            setTimeout(() => alertDiv.remove(), 3000);
-        }
-    </script>
+async function loadStudents() {
+  const res = await fetch('/students');
+  const students = await res.json();
+  renderStudents(students);
+}
+function renderStudents(students) {
+  const grid = document.getElementById('studentGrid');
+  if (students.length === 0) {
+    grid.innerHTML = "<p class='col-span-3 text-center text-slate-500'>No students found.</p>";
+    return;
+  }
+  grid.innerHTML = students.map(s => `
+    <div class='bg-white p-4 rounded-lg shadow hover:shadow-lg transition relative'>
+      <h4 class='font-semibold text-lg text-slate-800'>${s.name}</h4>
+      <p class='text-slate-600 text-sm mt-1'>Year: ${s.grade}, Section: ${s.section}</p>
+      <p class='text-slate-500 text-sm mt-1'>📞 ${s.contact}</p>
+      <p class='text-slate-400 text-xs mt-1'>Reg: ${new Date(s.date_registered).toLocaleDateString()}</p>
+      <div class='absolute top-2 right-2 flex space-x-2'>
+        <button onclick='editStudent(${s.id})' class='text-indigo-500 hover:text-indigo-700'><i data-feather="edit-2"></i></button>
+        <button onclick='deleteStudent(${s.id})' class='text-rose-500 hover:text-rose-700'><i data-feather="trash-2"></i></button>
+      </div>
+    </div>`).join('');
+  feather.replace();
+}
+async function updateCount() {
+  const res = await fetch('/students/count');
+  const data = await res.json();
+  document.getElementById('studentCount').textContent = data.count;
+}
+function openAddModal() {
+  editing = false;
+  document.getElementById('modalTitle').textContent = 'Add Student';
+  document.getElementById('studentForm').reset();
+  document.getElementById('modal').classList.remove('hidden');
+  document.getElementById('modal').classList.add('flex');
+}
+function closeModal() {
+  document.getElementById('modal').classList.add('hidden');
+  document.getElementById('modal').classList.remove('flex');
+}
+async function saveStudent(e) {
+  e.preventDefault();
+  const id = document.getElementById('editId').value;
+  const data = {
+    name: name.value, grade: parseInt(grade.value),
+    section: section.value, contact: contact.value
+  };
+  const method = editing ? 'PUT' : 'POST';
+  const url = editing ? `/student/${id}` : '/student';
+  await fetch(url, { method, headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) });
+  closeModal();
+  loadStudents(); updateCount();
+}
+async function editStudent(id) {
+  const res = await fetch(`/student/${id}`);
+  const s = await res.json();
+  editing = true;
+  editId.value = s.id; name.value = s.name; grade.value = s.grade; section.value = s.section; contact.value = s.contact;
+  document.getElementById('modalTitle').textContent = 'Edit Student';
+  document.getElementById('modal').classList.remove('hidden');
+  document.getElementById('modal').classList.add('flex');
+}
+async function deleteStudent(id) {
+  if (!confirm('Delete this student?')) return;
+  await fetch(`/student/${id}`, { method: 'DELETE' });
+  loadStudents(); updateCount();
+}
+async function searchStudents(name) {
+  const res = await fetch(`/students/search?name=${encodeURIComponent(name)}`);
+  const students = await res.json();
+  renderStudents(students);
+}
+function exportStudents() {
+  window.location.href = '/students/export';
+}
+</script>
 </body>
 </html>
-'''
+"""
 
 if __name__ == '__main__':
     init_db()
